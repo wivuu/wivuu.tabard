@@ -62,6 +62,7 @@ tabard ls                    # list profiles — never changes anything
 | `tabard select [-- ...]` | Pick or create a profile, then launch |
 | `tabard use <name> [-- ...]` | Launch a specific profile |
 | `tabard switch [name]` | Make a profile current without launching: repoints `~/.claude`, or for pi sets it in this shell |
+| `tabard link [on\|off]` | Whether a bare `claude` [follows that choice](#leaving-claude-alone) at all |
 | `tabard add <name>` | Create a profile: Claude Code (Anthropic or [OpenRouter](#openrouter-profiles)) or [pi](#pi-profiles) |
 | `tabard rm <name>` | Delete a profile |
 | `tabard sandbox on\|off <name>` | Launch a profile in a [sandbox](#sandboxed-profiles) (srt or Docker), or not |
@@ -218,6 +219,26 @@ editor and new shells keep using `~/.pi/agent`. A program cannot change its pare
 environment, so this is done by a small `tabard` shell function that comes with
 [tab completion](#tab-completion) for bash and zsh. Without it, switching to a pi profile just
 records the choice, and `tabard use <name>` launches it.
+
+### Leaving `~/.claude` alone
+
+`tabard link off` stops tabard moving `~/.claude` and `~/.claude.json`. It removes its own links at
+both, leaves anything else there alone, and from then on neither launching nor switching touches
+either path — so a bare `claude`, an IDE extension and the Claude desktop app keep a config of
+their own. That suits one of those that should not share a profile: the desktop app signed in to
+another account, say, whose sessions would otherwise read and write whichever profile you last
+launched. Launches through tabard are unaffected, since each gets its profile through
+`CLAUDE_CONFIG_DIR`.
+
+With nothing linked, a bare `claude` starts from an empty config — put back one you set aside if you
+want to carry on with it. A real `~/.claude` or `~/.claude.json` that was already there stays, and
+tabard stops warning about it on every launch. The one refusal is a `~/.claude` holding a
+`claude migrate-installer` install, which the `claude` command runs from: removing that link would
+break it, so reinstall Claude Code with its native installer first.
+
+The choice is kept as the file `~/.tabard/unlinked`. `tabard link on` deletes it and links the
+current Claude Code profile straight away, and `tabard link` on its own says which way it is and
+what each path holds now.
 
 ## OpenRouter profiles
 
@@ -607,14 +628,18 @@ tool package.
   literally by some versions, stranding credentials in a `~` folder under the working directory.
 - On Windows, real symlinks need Developer Mode or elevation, so tabard falls back to a directory
   junction (`mklink /J`), which doesn't. Files have no junction equivalent, so `~/.claude.json`
-  linking may fail there — tabard warns and carries on.
+  linking may fail there — tabard warns and carries on. Until Developer Mode is on, the first
+  bare `claude` to run — the desktop app or an IDE extension, too — finds the path empty and
+  creates a real `~/.claude.json` of its own, which tabard will not replace once links work. Rename
+  it aside and the next launch links it; moving it into the profile would overwrite the profile's
+  own copy.
 - Profile directories are `chmod 0700` on Unix, and a `settings.json` tabard writes is `0600`.
 - Deleting a profile removes the directory first and drops the links only once that has worked, so
   a delete that fails part-way can't leave you with no `~/.claude` at all. If the profile you
   deleted was the linked one, `~/.claude` is repointed at a survivor.
 - `~/.claude` and `~/.claude.json` are only ever replaced when they are links into
   `~/.tabard/profiles`. A real directory, or a link aimed anywhere else, is yours — tabard leaves it
-  alone and says so.
+  alone and says so on every launch, until you move it aside or run `tabard link off` to keep it.
 - `~/.claude.json` is linked into the chosen profile even before that file exists. The dangling
   link is deliberate: Claude Code creates the file the first time it writes, and it lands inside
   the profile rather than being shared.

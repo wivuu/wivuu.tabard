@@ -33,6 +33,7 @@ internal static class Completions
         "select",
         "use",
         "switch",
+        "link",
         "add",
         "rm",
         "ls",
@@ -135,6 +136,7 @@ internal static class Completions
             // 'switch' takes a name and nothing else - there is no '--' to pass anything through to.
             "switch" or "sw" => before.Count == 1 ? Profiles() : [],
             "rm" or "remove" => before.Count == 1 ? Profiles() : [],
+            "link" => before.Count == 1 ? ["on", "off", "help"] : [],
             "sandbox" or "sbx" => before.Count switch
             {
                 1 => ["on", "off", "image", "help", .. Profiles()],

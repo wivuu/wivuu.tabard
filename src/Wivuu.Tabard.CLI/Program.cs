@@ -34,6 +34,7 @@ internal static class Cli
             "rm" or "remove" => Remove(args[1..]),
             "use" => Use(args[1..]),
             "switch" or "sw" => Switch(args[1..]),
+            "link" => LinkCommand(args[1..]),
             "sandbox" or "sbx" => SandboxCommand(args[1..]),
             "openrouter" or "or" => OpenRouterCommand(args[1..]),
             "completion" or "completions" => CompletionCommand(args[1..]),
@@ -474,9 +475,12 @@ internal static class Cli
         // line above it. The choice was still recorded, and that much is true either way.
         Console.Error.WriteLine(
             profile.Harness is Harness.Claude
-                ? warnings.Count == 0
-                    ? $"tabard: switched to '{profile.Name}' - a bare 'claude' now uses it."
-                    : $"tabard: recorded '{profile.Name}' as the current profile."
+                ? !Linking.IsOn()
+                    ? $"tabard: recorded '{profile.Name}' as the current profile. Linking is off, so a "
+                        + "bare 'claude' keeps its own config - 'tabard link on' to change that."
+                    : warnings.Count == 0
+                        ? $"tabard: switched to '{profile.Name}' - a bare 'claude' now uses it."
+                        : $"tabard: recorded '{profile.Name}' as the current profile."
                 : ExportToShell(profile)
                     ? $"tabard: switched to '{profile.Name}' - a bare '{bare}' in this shell now uses it."
                     : $"tabard: recorded '{profile.Name}' as the current profile - 'tabard use {profile.Name}' "
@@ -486,6 +490,128 @@ internal static class Cli
 
         return 0;
     }
+
+    private const string LinkUsage = "usage: tabard link [on|off]";
+
+    /// <summary>
+    /// Whether launching and switching move ~/.claude and ~/.claude.json (<see cref="Linking"/>).
+    /// With no verb it reports, so 'tabard link' on its own is as safe to run as 'tabard ls'.
+    /// </summary>
+    private static int LinkCommand(string[] args)
+    {
+        switch (args)
+        {
+            case []:
+                Console.WriteLine(
+                    Linking.IsOn()
+                        ? "Linking is on: launching or switching to a Claude Code profile points "
+                            + "~/.claude and ~/.claude.json at it, so a bare 'claude' follows."
+                        : "Linking is off: tabard leaves ~/.claude and ~/.claude.json alone, so a bare "
+                            + "'claude' keeps its own config."
+                );
+                Console.WriteLine($"  {"~/.claude", -16}{ProfileStore.Describe(Paths.ClaudeDir)}");
+                Console.WriteLine(
+                    $"  {"~/.claude.json", -16}{ProfileStore.Describe(Paths.ClaudeJson)}"
+                );
+                return 0;
+
+            case ["on"]:
+                return LinkOn();
+
+            case ["off"]:
+                return LinkOff();
+
+            case [("help" or "--help" or "-h")]:
+                Console.WriteLine(LinkHelpText);
+                return 0;
+
+            default:
+                throw new ArgumentException(LinkUsage);
+        }
+    }
+
+    private static int LinkOn()
+    {
+        IReadOnlyList<string> warnings = [];
+        Profile? current;
+
+        using (ProfileStore.AcquireLock())
+        {
+            Linking.Set(true);
+
+            // The profile a bare 'claude' would have been on all along. A pi profile has no Claude
+            // Code config to point at, so then the links wait for the next Claude Code launch.
+            current = ProfileStore.LastUsed() is { } name ? ProfileStore.Find(name) : null;
+            if (current?.Harness is Harness.Claude)
+                warnings = ProfileStore.Relink(current);
+            else
+                current = null;
+        }
+
+        foreach (var warning in warnings)
+            Console.Error.WriteLine($"tabard: {warning}");
+
+        Console.Error.WriteLine(
+            current is null
+                ? "tabard: linking is on - the next Claude Code launch points ~/.claude at its profile."
+            : warnings.Count == 0
+                ? $"tabard: linking is on - a bare 'claude' now uses '{current.Name}'."
+            : "tabard: linking is on."
+        );
+
+        return 0;
+    }
+
+    private static int LinkOff()
+    {
+        IReadOnlyList<string> removed,
+            stuck;
+
+        using (ProfileStore.AcquireLock())
+            (removed, stuck) = ProfileStore.StopLinking();
+
+        Console.Error.WriteLine(
+            "tabard: linking is off - tabard will leave ~/.claude and ~/.claude.json alone."
+        );
+
+        if (removed.Count > 0)
+        {
+            Console.Error.WriteLine(
+                $"tabard: removed its links at {string.Join(" and ", removed)}, so a bare 'claude' - "
+                    + "the desktop app and IDE extensions too - starts from an empty config there, or "
+                    + "from one you put back (a ~/.claude.json you set aside, say)."
+            );
+        }
+
+        foreach (var path in stuck)
+            Console.Error.WriteLine(
+                $"tabard: could not remove the link at {path}; delete it by hand."
+            );
+
+        Console.Error.WriteLine(
+            "tabard: launches through tabard are unaffected - each still gets its own profile."
+        );
+
+        return 0;
+    }
+
+    private const string LinkHelpText = """
+        tabard link - whether a bare 'claude' follows your profile choice
+
+        Usage:
+          tabard link        Say which way it is, and what ~/.claude and ~/.claude.json are now
+          tabard link on     Point them at the current Claude Code profile, now and on every launch
+          tabard link off    Remove tabard's links, and leave both paths alone from now on
+
+        Launches through tabard are the same either way: each gets its profile through
+        CLAUDE_CONFIG_DIR. Linking only decides what a 'claude' started some other way uses - a
+        terminal, a script, an IDE extension, the Claude desktop app.
+
+        Off suits one of those that should keep a config of its own, such as the desktop app
+        signed in to another account. Turning it off removes only links into ~/.tabard/profiles:
+        a real ~/.claude or ~/.claude.json is yours and stays, and tabard stops warning about it.
+        The choice is kept as the file ~/.tabard/unlinked.
+        """;
 
     /// <summary>The file the shell function in <see cref="Completions"/> hands 'switch'.</summary>
     internal const string ShellEnvFileVariable = "TABARD_ENV_FILE";
@@ -1126,6 +1252,7 @@ internal static class Cli
               tabard select [-- ...]      Pick or create a profile, then launch
               tabard use <name> [-- ...]  Launch a specific profile
               tabard switch [name]        Make a profile the current one without launching
+              tabard link [on|off]        Whether a bare 'claude' follows that choice
               tabard add <name>           Create a profile: Claude Code (Anthropic or OpenRouter) or pi
               tabard rm <name>            Delete a profile
               tabard sandbox <cmd>        Launch a profile inside a sandbox (srt or sbx), or not
@@ -1156,7 +1283,7 @@ internal static class Cli
             and history, and launches one agent:
               Claude Code   given the directory as CLAUDE_CONFIG_DIR. Launching or switching to a
                             Claude Code profile also points ~/.claude at it, so a bare 'claude'
-                            follows your choice.
+                            follows your choice - unless 'tabard link off' says not to.
               pi            given the directory as PI_CODING_AGENT_DIR. ~/.pi/agent is left alone;
                             'tabard switch' sets the variable for the shell it runs in, so a
                             bare 'pi' there follows it (bash and zsh, after 'tabard completion

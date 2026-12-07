@@ -467,10 +467,16 @@ internal static class ProfileStore
     /// <summary>
     /// Points ~/.claude and ~/.claude.json at the given profile, creating the links if they are
     /// absent. Anything tabard did not put there - a real file or directory, or a link aimed outside
-    /// the profile store - belongs to the user and is left alone. Returns what could not be done.
+    /// the profile store - belongs to the user and is left alone. Does nothing at all while linking
+    /// is off (<see cref="Linking"/>). Returns what could not be done.
     /// </summary>
     public static IReadOnlyList<string> Relink(Profile profile)
     {
+        // Here rather than at each caller, so the relink a delete or rename does on its way out
+        // cannot put back a link the user asked to be rid of.
+        if (!Linking.IsOn())
+            return [];
+
         var warnings = new List<string>();
         var dir = Path.GetFullPath(profile.Dir);
         var json = Path.GetFullPath(profile.ClaudeJsonFile);
@@ -501,14 +507,14 @@ internal static class ProfileStore
             case Owner.Foreign:
                 warnings.Add(
                     "~/.claude is a link pointing outside ~/.tabard/profiles, so tabard left it alone. "
-                        + "A bare 'claude' will not follow your profile choice."
+                        + $"A bare 'claude' will not follow your profile choice. {KeepItHint}"
                 );
                 break;
 
             case Owner.Occupied:
                 warnings.Add(
                     "~/.claude is real content tabard did not create, so it was left alone. "
-                        + "A bare 'claude' will not follow your profile choice."
+                        + $"A bare 'claude' will not follow your profile choice. {KeepItHint}"
                 );
                 break;
         }
@@ -529,14 +535,28 @@ internal static class ProfileStore
 
             case Owner.Foreign:
                 warnings.Add(
-                    "~/.claude.json is a link pointing outside ~/.tabard/profiles, so tabard left it alone."
+                    "~/.claude.json is a link pointing outside ~/.tabard/profiles, so tabard left it "
+                        + $"alone. {KeepItHint}"
                 );
                 break;
 
+            // Usually a stray: anything that runs Claude Code without CLAUDE_CONFIG_DIR - the
+            // desktop app, an IDE extension - creates one if it finds the path empty, as it is
+            // while a file link cannot be made (Windows without Developer Mode). Once the profile
+            // has its own copy, "move it there" would overwrite the profile's state.
             case Owner.Occupied:
                 warnings.Add(
-                    "~/.claude.json is a real file tabard did not create, so it was left alone. "
-                        + $"Move it to {json} if you want this profile to own it."
+                    "~/.claude.json is a real file tabard did not create, so it was left alone - a "
+                        + "bare 'claude' (the desktop app and IDE extensions too) keeps its own state "
+                        + "there instead of following your profile. "
+                        + (
+                            Path.Exists(json)
+                                ? "Rename it aside and the next launch links it; moving it to "
+                                    + $"{json} would overwrite this profile's own. "
+                                : $"Move it to {json} if you want this profile to own it, or "
+                                    + "rename it aside and the next launch links it. "
+                        )
+                        + KeepItHint
                 );
                 break;
         }
@@ -544,10 +564,72 @@ internal static class ProfileStore
         return warnings;
     }
 
+    /// <summary>The way out of a warning that would otherwise repeat on every launch, for someone
+    /// who meant it. Both paths, never one: a bare 'claude' reading one profile's config dir
+    /// beside another .claude.json is the mix <see cref="Relink"/> works to avoid.</summary>
+    private const string KeepItHint =
+        "Run 'tabard link off' to leave ~/.claude and ~/.claude.json alone and stop this warning.";
+
+    /// <summary>
+    /// Turns linking off: records the choice, then drops whichever of ~/.claude and ~/.claude.json
+    /// are tabard's links. Anything else at those paths was never tabard's and stays. Refuses,
+    /// changing nothing, when ~/.claude holds a migrate-installer install the claude command runs
+    /// from. Callers hold <see cref="AcquireLock"/>.
+    /// </summary>
+    public static (IReadOnlyList<string> Removed, IReadOnlyList<string> Stuck) StopLinking()
+    {
+        if (
+            Classify(Paths.ClaudeDir) is Owner.Ours
+            && Links.ResolveTarget(Paths.ClaudeDir) is { } current
+            && Directory.Exists(Path.Combine(current, "local"))
+        )
+        {
+            throw new InvalidOperationException(
+                "~/.claude holds a migrate-installer install (local/) that the 'claude' command runs "
+                    + "from, so removing the link would break it. Reinstall Claude Code with its "
+                    + "native installer, then turn linking off."
+            );
+        }
+
+        // The choice first: a link that will not come away is still one no later launch moves.
+        Linking.Set(false);
+
+        var removed = new List<string>();
+        var stuck = new List<string>();
+
+        foreach (
+            var (path, label) in new[]
+            {
+                (Paths.ClaudeDir, "~/.claude"),
+                (Paths.ClaudeJson, "~/.claude.json"),
+            }
+        )
+        {
+            if (Classify(path) is not Owner.Ours)
+                continue;
+
+            Links.Unlink(path);
+            (Links.IsLink(path) ? stuck : removed).Add(label);
+        }
+
+        return (removed, stuck);
+    }
+
+    /// <summary>What is at ~/.claude or ~/.claude.json, in words, for 'tabard link'.</summary>
+    public static string Describe(string path) =>
+        Links.ResolveTarget(path) is { } target ? $"-> {Paths.Pretty(target)}"
+        : Directory.Exists(path) ? "a directory of its own"
+        : File.Exists(path) ? "a file of its own"
+        : "nothing there";
+
     /// <summary>True if a first run would adopt ~/.claude. Reads only, so 'tabard ls' can say so
-    /// without performing the move.</summary>
+    /// without performing the move. Never while linking is off: adopting moves ~/.claude into the
+    /// store, and nothing would link it back.</summary>
     public static bool WouldAdopt() =>
-        !AnyProfiles() && Directory.Exists(Paths.ClaudeDir) && !Links.IsLink(Paths.ClaudeDir);
+        Linking.IsOn()
+        && !AnyProfiles()
+        && Directory.Exists(Paths.ClaudeDir)
+        && !Links.IsLink(Paths.ClaudeDir);
 
     /// <summary>
     /// First run only: adopt an existing login as the 'default' profile by moving
@@ -685,7 +767,8 @@ internal static class ProfileStore
 
         warnings.Add(
             $"could not link {label} at {target} ({error}). tabard itself still works - only a bare "
-                + "'claude' is affected. On Windows, enable Developer Mode to allow links."
+                + "'claude' is affected. On Windows, enable Developer Mode to allow links, or run "
+                + "'tabard link off' to stop trying."
         );
     }
 
