@@ -109,6 +109,18 @@ public class CompletionsTests
         await Assert.That(Complete("tabard", "sandbox", "off", "work", "")).IsEmpty();
     }
 
+    [Test]
+    public async Task Suggest_offers_the_link_verbs_and_nothing_after()
+    {
+        MakeProfiles("work");
+
+        await Assert.That(Complete("tabard", "li")).IsEquivalentTo(new[] { "link" });
+        await Assert
+            .That(Complete("tabard", "link", ""))
+            .IsEquivalentTo(new[] { "on", "off", "help" });
+        await Assert.That(Complete("tabard", "link", "off", "")).IsEmpty();
+    }
+
     /// <summary>The selector is what picks the profile, so only the passthrough is left to offer.
     /// </summary>
     [Test]

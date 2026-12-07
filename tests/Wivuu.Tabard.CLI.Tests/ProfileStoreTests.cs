@@ -518,6 +518,51 @@ public class ProfileStoreTests
     }
 
     /// <summary>
+    /// A stray ~/.claude.json left by a bare 'claude' must not be "moved into" a profile that
+    /// already has its own - that would replace the profile's state with the stray's.
+    /// </summary>
+    [Test]
+    public async Task Relink_does_not_suggest_overwriting_a_profiles_own_claude_json()
+    {
+        var profile = ProfileStore.Create("work");
+        File.WriteAllText(profile.ClaudeJsonFile, "\"profile\"");
+        File.WriteAllText(Paths.ClaudeJson, "\"stray\"");
+
+        var warning = ProfileStore.Relink(profile).Single(w => w.StartsWith("~/.claude.json"));
+
+        await Assert.That(warning).Contains("Rename it aside");
+        await Assert.That(warning).DoesNotContain("Move it to");
+        await Assert.That(File.ReadAllText(profile.ClaudeJsonFile)).IsEqualTo("\"profile\"");
+    }
+
+    [Test]
+    public async Task Relink_suggests_moving_claude_json_into_a_profile_without_one()
+    {
+        var profile = ProfileStore.Create("work");
+        File.WriteAllText(Paths.ClaudeJson, "\"stray\"");
+
+        var warning = ProfileStore.Relink(profile).Single(w => w.StartsWith("~/.claude.json"));
+
+        await Assert.That(warning).Contains($"Move it to {profile.ClaudeJsonFile}");
+    }
+
+    /// <summary>Following the advice must actually clear the warning on the next launch.</summary>
+    [Test]
+    public async Task Relink_links_claude_json_once_the_stray_is_renamed_aside()
+    {
+        var profile = ProfileStore.Create("work");
+        File.WriteAllText(profile.ClaudeJsonFile, "\"profile\"");
+        File.WriteAllText(Paths.ClaudeJson, "\"stray\"");
+        ProfileStore.Relink(profile);
+
+        File.Move(Paths.ClaudeJson, Paths.ClaudeJson + ".bak");
+        var warnings = ProfileStore.Relink(profile);
+
+        await Assert.That(warnings).IsEmpty();
+        await Assert.That(Links.PointsAt(Paths.ClaudeJson, profile.ClaudeJsonFile)).IsTrue();
+    }
+
+    /// <summary>
     /// 'claude migrate-installer' puts the binary under ~/.claude/local, so repointing at a profile
     /// without one would break the claude command machine-wide.
     /// </summary>

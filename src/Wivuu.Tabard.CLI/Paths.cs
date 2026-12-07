@@ -51,6 +51,10 @@ internal static class Paths
     /// <see cref="SandboxOptions"/>.</summary>
     public static string SandboxOptionsFile { get; } = Path.Combine(TabardRoot, "sandbox.json");
 
+    /// <summary>Present when tabard is to leave ~/.claude and ~/.claude.json alone. See
+    /// <see cref="Linking"/>.</summary>
+    public static string UnlinkedFile { get; } = Path.Combine(TabardRoot, "unlinked");
+
     /// <summary>Where 'tabard completion install' leaves the script it points a shell at.</summary>
     public static string CompletionsRoot { get; } = Path.Combine(TabardRoot, "completions");
 
